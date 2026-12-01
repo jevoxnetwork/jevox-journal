@@ -10,14 +10,14 @@ const endpoint='/channels/'+discordRosterChannel;
 const noMentions={parse:[]};
 const legacyMarker='Команда проекта · Jevox Network';
 const roleStyles=[
-  ['owner','💎',0xb095f5,ownerIcon,'Определяют развитие Jevox Network и отвечают за работу проекта.'],
-  ['admin','🛡️',0xef739f,adminIcon,'Следят за работой сервера и координируют старший состав.'],
-  ['junior_admin','🔰',0xf4cf58,juniorAdminIcon,'Помогают администраторам с сервером и командой.'],
-  ['manager','🧭',0xa18aec,managerIcon,'Координируют сотрудников и помогают решать вопросы состава.'],
-  ['spectator','👁️',0x7db6ee,spectatorIcon,'Следят за честной игрой и проводят проверки.'],
-  ['support','🛟',0x71d7bc,supportIcon,'Отвечают на обращения и помогают игрокам.'],
-  ['sheriff','⭐',0xe7b760,sheriffIcon,'Следят за порядком и соблюдением правил сервера.'],
-  ['junior','🌱',0x91cd8b,juniorIcon,'Знакомятся с работой команды и помогают на сервере.'],
+  ['owner','Owner','💎',0xb095f5,ownerIcon,'Поддерживают развитие и работоспособность проекта'],
+  ['admin','Admin','🛡️',0xe44741,adminIcon,'Поддерживают работоспособность проекта и нижестоящей администрации'],
+  ['junior_admin','Junior Administrator','🔰',0xf4cf58,juniorAdminIcon,'Следят за всей младшей администрацией'],
+  ['manager','Manager','🧭',0x8e50dc,managerIcon,'Проводят набор в состав проекта, помогают нижестоящему персоналу'],
+  ['spectator','Spectator','👁️',0xf06bb8,spectatorIcon,'Специалисты по проверкам игроков на наличие запрещённых модификаций'],
+  ['support','Support','🛟',0xf28c3b,supportIcon,'Сотрудники проекта работающие в Discord поддержке'],
+  ['sheriff','Sheriff','⭐',0xe7b760,sheriffIcon,'Сотрудники проекта следящие за порядком на проекте, и редко проводящие проверки игроков на наличие запрещённых модификаций'],
+  ['junior','Junior','🌱',0x65bffa,juniorIcon,'Сотрудники проекта следящие за порядком на проекте'],
 ];
 const nameFor=nick=>/^[A-Za-z0-9_]{3,16}$/.test(nick)?'jhead_'+nick.toLowerCase():'jhead_steve';
 const roleName=style=>'jrole_'+style[0];
@@ -45,7 +45,7 @@ async function headSource(nick){
 
 async function syncEmojis(env,roster,emojis){
   const desired=new Map(roster.map(({nickname})=>[nameFor(nickname),()=>headSource(nickname)]));
-  for(const style of roleStyles)desired.set(roleName(style),()=>style[3]);
+  for(const style of roleStyles)desired.set(roleName(style),()=>style[4]);
   const missing=[...desired.keys()].filter(name=>!emojis.has(name)).slice(0,12);
   if(!missing.length)return false;
   const token=env.DISCORD_BOT_TOKEN;
@@ -78,12 +78,12 @@ function emoji(emojis,name,fallback){
 
 export function rosterPayload(staff,emojis){
   const groups=staffPositions.map((position,i)=>({position,style:roleStyles[i],members:staff.filter(person=>person.position===position)}));
-  const embeds=[{color:0xc971a7,image:{url:banner}}];
+  const embeds=[{color:0xf6ce64,image:{url:banner}}];
   let budget=5000;
-  for(const {position,style,members} of groups){
+  for(const {style,members} of groups){
     if(!members.length)continue;
-    const [name,icon,color,,description]=style;
-    const title=`${emoji(emojis,'jrole_'+name,icon)} ${position}`;
+    const [name,label,icon,color,,description]=style;
+    const title=`${emoji(emojis,'jrole_'+name,icon)} ${label}`;
     const lines=[];
     let size=description.length+64;
     for(const {nickname} of members){
@@ -135,7 +135,7 @@ export async function refreshDiscordRoster(env,bytes){
   let messageId=state.message_id,fingerprint=state.fingerprint,verified=state.verified_at,lastError=null,backoff=0;
   try{
     const [staff,art]=await Promise.all([
-      db.prepare('SELECT nickname,position FROM moderators ORDER BY nickname COLLATE NOCASE').all(),
+      db.prepare('SELECT nickname,position FROM moderators WHERE hidden_from_rosters=0 ORDER BY nickname COLLATE NOCASE').all(),
       db.prepare('SELECT name,emoji_id FROM discord_roster_emojis').all(),
     ]);
     const emojis=new Map(art.results.map(row=>[row.name,row.emoji_id]));

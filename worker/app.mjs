@@ -1,4 +1,4 @@
-import { staffPositions, canAssignPosition, canDeleteFormerRecord, canDeleteStaffChecks, canEditRoster, canManageManuals, canViewStaff, hasStaffRank } from './staff-positions.mjs';
+import { staffPositions, canAssignPosition, canDeleteFormerRecord, canDeleteStaffChecks, canEditRoster, canHideMember, canManageManuals, canViewStaff, hasStaffRank } from './staff-positions.mjs';
 import { canUseBanner, isProfileBanner } from './profile-banners.mjs';
 import { discordIdValid, discordInteraction, drainDiscordJobs, logStaffRemoval } from './discord.mjs';
 import { actionLogs, canReadActionLogs } from './action-logs.mjs';
@@ -114,7 +114,7 @@ export function createHandler(assetMap, dependencies = {}) {
       const session=await getSession();
       if(session?.status!=='active')return json({error:'Нет доступа.'},403);
       const name=skinMatch[1].toLowerCase();
-      const member=await db().db.prepare('SELECT nickname FROM moderators WHERE nickname=? COLLATE NOCASE').bind(name).first();
+      const member=await db().db.prepare('SELECT nickname FROM moderators WHERE nickname=? COLLATE NOCASE AND (hidden_from_rosters=0 OR id=? OR ?=1)').bind(name,session.journal_moderator_id??null,Number(canEditRoster(session.journal_position))).first();
       if(!member)return json({skin:null},404);
       return minecraftSkin(name);
     }
@@ -198,7 +198,7 @@ export function createHandler(assetMap, dependencies = {}) {
     if(staffProfileMatch&&request.method==='GET') {
       const session=await getSession();
       if(!session||session.status!=='active'||!canViewStaff(session.journal_position))return json({error:'Нет доступа.'},403);
-      const member=await db().db.prepare('SELECT id,nickname,position,staff_since,profile_banner FROM moderators WHERE id=?').bind(staffProfileMatch[1]).first();
+      const member=await db().db.prepare('SELECT id,nickname,position,staff_since,profile_banner FROM moderators WHERE id=? AND (hidden_from_rosters=0 OR ?=1)').bind(staffProfileMatch[1],Number(canEditRoster(session.journal_position))).first();
       if(!member)return json({error:'Сотрудник не найден.'},404);
       if(!canUseBanner(member.profile_banner,member.position))member.profile_banner=null;
       const [history,activity]=await Promise.all([
@@ -371,6 +371,11 @@ export function createHandler(assetMap, dependencies = {}) {
         return json({error:result.status==='missing'?'Сотрудник не найден.':'Нельзя снять себя.'},result.status==='missing'?404:409);
       }
       const m=Object.fromEntries(['nickname','position','realName','birthDate','vkId','telegramId'].map(k=>[k,typeof data?.[k]==='string'?data[k].trim():'']));
+      if(data.hiddenFromRosters!==undefined){
+        if(!canHideMember(session.journal_position))return json({error:'Недостаточно прав для изменения видимости сотрудника.'},403);
+        if(typeof data.hiddenFromRosters!=='boolean')return json({error:'Некорректное значение видимости сотрудника.'},400);
+        m.hiddenFromRosters=data.hiddenFromRosters;
+      }
       if(data.appointmentDate!==undefined){if(typeof data.appointmentDate!=='string'||!validAppointmentDate(data.appointmentDate))return json({error:'Проверьте дату назначения.'},400);m.appointmentDate=data.appointmentDate;}
       if(data.staffSince!==undefined){if(typeof data.staffSince!=='string'||!validAppointmentDate(data.staffSince))return json({error:'Проверьте дату вступления в состав.'},400);m.staffSince=data.staffSince;}
       const date=new Date(m.birthDate+'T00:00:00Z');
@@ -381,6 +386,7 @@ export function createHandler(assetMap, dependencies = {}) {
       }
       let result;try{result=await db().editModerator(session,id,m)}catch(error){if(String(error).includes('OWNER_LIMIT'))return json({error:'В составе может быть только два владельца.'},409);if(/unique|constraint/i.test(String(error)))return json({error:'Такой ник или ID (ВКонтакте, Telegram или Discord) уже есть в составе.'},409);throw error}
       if(result==='rank')return json({error:'Недостаточно прав для управления этой должностью.'},403);
+      if(result==='visibility')return json({error:'Недостаточно прав для изменения видимости сотрудника.'},403);
       if(result==='ok')syncDiscordMember(m.discordId);
       return result==='ok'?json({ok:true}):json({error:result==='missing'?'Сотрудник не найден.':'Нельзя отвязать свой аккаунт.'},result==='missing'?404:409);
     }
@@ -392,6 +398,11 @@ export function createHandler(assetMap, dependencies = {}) {
       if (!csrfOk(request, config, session)) return json({ error: 'Недействительный запрос.' }, 403);
       let data; try { data=await readBody(request); } catch { return json({error:'Проверьте формат запроса.'},400); }
       const m=Object.fromEntries(['nickname','position','realName','birthDate','vkId','telegramId'].map(k=>[k,typeof data?.[k]==='string'?data[k].trim():'']));
+      if(data.hiddenFromRosters!==undefined){
+        if(!canHideMember(session.journal_position))return json({error:'Недостаточно прав для изменения видимости сотрудника.'},403);
+        if(typeof data.hiddenFromRosters!=='boolean')return json({error:'Некорректное значение видимости сотрудника.'},400);
+        m.hiddenFromRosters=data.hiddenFromRosters;
+      }
       if(data.appointmentDate!==undefined){if(typeof data.appointmentDate!=='string'||!validAppointmentDate(data.appointmentDate))return json({error:'Проверьте дату назначения.'},400);m.appointmentDate=data.appointmentDate;}
       if(data.staffSince!==undefined){if(typeof data.staffSince!=='string'||!validAppointmentDate(data.staffSince))return json({error:'Проверьте дату вступления в состав.'},400);m.staffSince=data.staffSince;}
       const date=new Date(m.birthDate+'T00:00:00Z');

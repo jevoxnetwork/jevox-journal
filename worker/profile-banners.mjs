@@ -1,6 +1,8 @@
 export const profileBanners = [
   {id: 'forest', name: 'Лес'},
   {id: 'city', name: 'Город'},
+  {id: 'mushroom', name: 'Грибная арена'},
+  {id: 'desert', name: 'Пустынная арена'},
   {id: 'blood', name: 'Кровь', ownerOnly: true},
 ];
 

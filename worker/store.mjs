@@ -1,4 +1,4 @@
-import { staffPositions, canAssignPosition, canEditMember, canDiscipline, canManageManuals, isSanctionImmune } from './staff-positions.mjs';
+import { staffPositions, canAssignPosition, canEditMember, canHideMember, canRemoveMember, canDiscipline, canManageManuals, isSanctionImmune } from './staff-positions.mjs';
 import { SESSION_LIFETIME_SECONDS, hash, isSessionToken, now, randomToken } from './security.mjs';
 
 export class Store {
@@ -63,18 +63,18 @@ export class Store {
     ]);
   }
   async activeStaff(search='') {
-    const rows=(await this.db.prepare(`SELECT id,nickname,position,vk_id,real_name FROM moderators ORDER BY CASE position ${staffPositions.map((position,index)=>`WHEN '${position}' THEN ${index}`).join(' ')} ELSE 99 END, nickname COLLATE NOCASE`).all()).results;
+    const rows=(await this.db.prepare(`SELECT id,nickname,position,vk_id,real_name FROM moderators WHERE hidden_from_rosters=0 ORDER BY CASE position ${staffPositions.map((position,index)=>`WHEN '${position}' THEN ${index}`).join(' ')} ELSE 99 END, nickname COLLATE NOCASE`).all()).results;
     const normalize=value=>String(value||'').normalize('NFKC').toLocaleLowerCase('ru-RU').replace(/\s+/g,' ').trim();
     const query=normalize(search);
     return rows.filter(row=>!query||normalize(row.nickname).includes(query)||normalize(row.real_name).includes(query)).map(({real_name,...row})=>row);
   }
   async moderators() {
-    return (await this.db.prepare(`SELECT m.id,m.nickname,m.position,m.real_name,m.birth_date,m.vk_id,m.telegram_id,m.discord_id,m.appointment_date,m.staff_since,m.created_at FROM moderators m ORDER BY CASE m.position ${staffPositions.map((position,index)=>`WHEN '${position}' THEN ${index}`).join(' ')} ELSE 99 END, m.nickname COLLATE NOCASE`).all()).results;
+    return (await this.db.prepare(`SELECT m.id,m.nickname,m.position,m.real_name,m.birth_date,m.vk_id,m.telegram_id,m.discord_id,m.appointment_date,m.staff_since,m.created_at,m.hidden_from_rosters FROM moderators m ORDER BY CASE m.position ${staffPositions.map((position,index)=>`WHEN '${position}' THEN ${index}`).join(' ')} ELSE 99 END, m.nickname COLLATE NOCASE`).all()).results;
   }
   async addModerator(actor, m) {
     const id=crypto.randomUUID();
     await this.db.batch([
-      this.db.prepare('INSERT INTO moderators (id,nickname,position,real_name,birth_date,vk_id,telegram_id,created_at,created_by,appointment_date,staff_since,discord_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').bind(id,m.nickname,m.position,m.realName,m.birthDate,m.vkId || null,m.telegramId || null,now(),actor.id,m.appointmentDate===undefined?new Date().toISOString().slice(0,10):(m.appointmentDate||null),m.staffSince||null,m.discordId||null),
+      this.db.prepare('INSERT INTO moderators (id,nickname,position,real_name,birth_date,vk_id,telegram_id,created_at,created_by,appointment_date,staff_since,discord_id,hidden_from_rosters) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').bind(id,m.nickname,m.position,m.realName,m.birthDate,m.vkId || null,m.telegramId || null,now(),actor.id,m.appointmentDate===undefined?new Date().toISOString().slice(0,10):(m.appointmentDate||null),m.staffSince||null,m.discordId||null,Number(m.hiddenFromRosters===true)),
       this.db.prepare("UPDATE auth_users SET status='active' WHERE status IN ('pending','removed') AND ((provider='vk' AND provider_id=?) OR (provider='telegram' AND provider_id=?))").bind(m.vkId || null,m.telegramId || null),
       this.db.prepare('INSERT INTO auth_audit (id,actor_id,action,target_id,created_at) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(),actor.id,'moderator_added',id,now())
     ]);
@@ -89,7 +89,8 @@ export class Store {
   async editModerator(actor,id,m) {
     const old=await this.moderator(id); if(!old) return 'missing';
     if(!canEditMember(actor.journal_position,old.position))return 'rank';
-    if(old.position!==m.position&&(!canAssignPosition(actor.journal_position,old.position)||!canAssignPosition(actor.journal_position,m.position)))return 'rank';
+    if(old.position!==m.position&&(old.position==='Владелец'||!canAssignPosition(actor.journal_position,m.position)))return 'rank';
+    if(m.hiddenFromRosters!==undefined&&!canHideMember(actor.journal_position))return 'visibility';
     const removed=[['vk',old.vk_id,m.vkId],['telegram',old.telegram_id,m.telegramId]].filter(([,before,after])=>before && before!==after);
     if(removed.some(([p,before])=>(actor.provider===p&&actor.provider_id===before))) return 'protected';
     const statements=[];
@@ -97,7 +98,7 @@ export class Store {
       statements.push(this.db.prepare("DELETE FROM journal_browser_sessions WHERE user_id IN (SELECT id FROM auth_users WHERE provider=? AND provider_id=?)").bind(provider,providerId));
       statements.push(this.db.prepare("UPDATE auth_users SET status=CASE WHEN status='active' THEN 'pending' ELSE status END WHERE provider=? AND provider_id=?").bind(provider,providerId));
     }
-    statements.push(this.db.prepare('UPDATE moderators SET nickname=?,position=?,real_name=?,birth_date=?,vk_id=?,telegram_id=?,appointment_date=?,staff_since=?,discord_id=? WHERE id=?').bind(m.nickname,m.position,m.realName,m.birthDate,m.vkId||null,m.telegramId||null,m.appointmentDate===undefined?(m.position===old.position?old.appointment_date:new Date().toISOString().slice(0,10)):(m.appointmentDate||null),m.staffSince===undefined?old.staff_since:(m.staffSince||null),m.discordId===undefined?old.discord_id:(m.discordId||null),id));
+    statements.push(this.db.prepare('UPDATE moderators SET nickname=?,position=?,real_name=?,birth_date=?,vk_id=?,telegram_id=?,appointment_date=?,staff_since=?,discord_id=?,hidden_from_rosters=COALESCE(?,hidden_from_rosters) WHERE id=?').bind(m.nickname,m.position,m.realName,m.birthDate,m.vkId||null,m.telegramId||null,m.appointmentDate===undefined?(m.position===old.position?old.appointment_date:new Date().toISOString().slice(0,10)):(m.appointmentDate||null),m.staffSince===undefined?old.staff_since:(m.staffSince||null),m.discordId===undefined?old.discord_id:(m.discordId||null),m.hiddenFromRosters===undefined?null:Number(m.hiddenFromRosters),id));
     if(old.position!==m.position)statements.push(this.positionDiscordActor(actor,id));
     statements.push(this.db.prepare("UPDATE auth_users SET status=CASE WHEN status='pending' THEN 'active' ELSE status END WHERE (provider='vk' AND provider_id=?) OR (provider='telegram' AND provider_id=?)").bind(m.vkId||null,m.telegramId||null));
     if(old.position!==m.position) statements.push(this.db.prepare('INSERT INTO journal_notifications (id,moderator_id,message,created_at) VALUES (?,?,?,?)').bind(crypto.randomUUID(),id,`Должность изменена: ${old.position} → ${m.position}. Изменил: ${actor.journal_nickname||actor.display_name}.`,now()));
@@ -108,7 +109,9 @@ export class Store {
     const member=await this.moderator(id);
     if(!member)return 'missing';
     if(!canAssignPosition(actor.journal_position,position)||!canAssignPosition(actor.journal_position,member.position))return 'rank';
+    if(position==='Владелец'&&id===actor.journal_moderator_id)return 'rank';
     if(member.position===position)return 'ok';
+    if(member.position==='Владелец')return 'rank';
     const at=now(), date=new Date().toISOString().slice(0,10);
     const [result]=await this.db.batch([
       this.db.prepare('UPDATE moderators SET position=?,appointment_date=? WHERE id=? AND position=?').bind(position,date,id,member.position),
@@ -131,11 +134,11 @@ export class Store {
   }
   async removeModerator(actor,id,reason) {
     const m=await this.moderator(id);if(!m)return {status:'missing'};
-    if(!canAssignPosition(actor.journal_position,m.position))return {status:'rank'};
+    if(!canRemoveMember(actor.journal_position,m.position))return {status:'rank'};
     if ((actor.provider==='vk'&&actor.provider_id===m.vk_id)||(actor.provider==='telegram'&&actor.provider_id===m.telegram_id)) return {status:'protected'};
     const archiveId=crypto.randomUUID(),removedAt=now(),actorName=actor.journal_nickname||actor.display_name||'Администратор';
     const result=await this.db.batch([
-      this.db.prepare(`INSERT INTO former_moderators (id,source_id,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,joined_at,removed_at,removed_by,removed_by_name,removal_reason,profile_banner,discord_id) SELECT ?,m.id,m.nickname,m.position,m.real_name,m.birth_date,m.appointment_date,m.staff_since,m.vk_id,m.telegram_id,m.created_at,?,?,?,?,m.profile_banner,m.discord_id FROM moderators m WHERE m.id=?`).bind(archiveId,removedAt,actor.id,actorName,reason,id),
+      this.db.prepare(`INSERT INTO former_moderators (id,source_id,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,joined_at,removed_at,removed_by,removed_by_name,removal_reason,profile_banner,discord_id,hidden_from_rosters) SELECT ?,m.id,m.nickname,m.position,m.real_name,m.birth_date,m.appointment_date,m.staff_since,m.vk_id,m.telegram_id,m.created_at,?,?,?,?,m.profile_banner,m.discord_id,m.hidden_from_rosters FROM moderators m WHERE m.id=?`).bind(archiveId,removedAt,actor.id,actorName,reason,id),
       this.db.prepare("DELETE FROM journal_browser_sessions WHERE user_id IN (SELECT u.id FROM auth_users u JOIN moderators m ON ((u.provider='vk' AND u.provider_id=m.vk_id) OR (u.provider='telegram' AND u.provider_id=m.telegram_id)) WHERE m.id=?)").bind(id),
       this.db.prepare("UPDATE auth_users SET status=CASE WHEN status='blocked' THEN 'blocked' ELSE 'removed' END WHERE EXISTS (SELECT 1 FROM moderators m WHERE m.id=? AND ((auth_users.provider='vk' AND auth_users.provider_id=m.vk_id) OR (auth_users.provider='telegram' AND auth_users.provider_id=m.telegram_id)))").bind(id),
       this.db.prepare('DELETE FROM moderators WHERE id=?').bind(id),
@@ -150,7 +153,7 @@ export class Store {
     if(!canAssignPosition(actor.journal_position,prior.position))return 'rank';
     const newId=crypto.randomUUID(),at=now();
     const result=await this.db.batch([
-      this.db.prepare(`INSERT INTO moderators (id,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,created_at,created_by,profile_banner,discord_id) SELECT ?,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,joined_at,?,profile_banner,discord_id FROM former_moderators WHERE id=? AND restored_at IS NULL`).bind(newId,actor.id,id),
+      this.db.prepare(`INSERT INTO moderators (id,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,created_at,created_by,profile_banner,discord_id,hidden_from_rosters) SELECT ?,nickname,position,real_name,birth_date,appointment_date,staff_since,vk_id,telegram_id,joined_at,?,profile_banner,discord_id,hidden_from_rosters FROM former_moderators WHERE id=? AND restored_at IS NULL`).bind(newId,actor.id,id),
       this.db.prepare("UPDATE auth_users SET status=CASE WHEN status='removed' THEN 'active' ELSE status END WHERE EXISTS (SELECT 1 FROM moderators m WHERE m.id=? AND ((auth_users.provider='vk' AND auth_users.provider_id=m.vk_id) OR (auth_users.provider='telegram' AND auth_users.provider_id=m.telegram_id)))").bind(newId),
       this.db.prepare('UPDATE staff_sanctions SET moderator_id=? WHERE moderator_id=? AND EXISTS (SELECT 1 FROM moderators WHERE id=?)').bind(newId,prior.source_id,newId),
       this.db.prepare('UPDATE staff_journal_controls SET moderator_id=? WHERE moderator_id=? AND EXISTS (SELECT 1 FROM moderators WHERE id=?)').bind(newId,prior.source_id,newId),
@@ -168,7 +171,7 @@ export class Store {
       this.db.prepare('INSERT INTO auth_audit (id,actor_id,action,target_id,created_at) VALUES (?,?,?,?,?)').bind(crypto.randomUUID(),actor.id,'manual_deleted',id,now()),
     ]);return true;
   }
-  manualQuery(columns) { return `SELECT ${columns}, COALESCE(st.nickname,u.display_name,'Неизвестен') AS author_name FROM manuals m LEFT JOIN auth_users u ON u.id=m.author_id LEFT JOIN moderators st ON (u.provider='vk' AND u.provider_id=st.vk_id) OR (u.provider='telegram' AND u.provider_id=st.telegram_id) WHERE (m.allowed_positions IS NULL OR ?=1 OR EXISTS (SELECT 1 FROM json_each(m.allowed_positions) WHERE value=?))`; }
+  manualQuery(columns) { return `SELECT ${columns}, CASE WHEN st.hidden_from_rosters=1 THEN 'Сотрудник проекта' ELSE COALESCE(st.nickname,u.display_name,'Неизвестен') END AS author_name FROM manuals m LEFT JOIN auth_users u ON u.id=m.author_id LEFT JOIN moderators st ON (u.provider='vk' AND u.provider_id=st.vk_id) OR (u.provider='telegram' AND u.provider_id=st.telegram_id) WHERE (m.allowed_positions IS NULL OR ?=1 OR EXISTS (SELECT 1 FROM json_each(m.allowed_positions) WHERE value=?))`; }
   manualResult(row) { return row ? {...row,allowed_positions:row.allowed_positions===null?null:JSON.parse(row.allowed_positions)} : null; }
   async manuals(actor) {
     const sql=this.manualQuery('m.id,m.title,m.description,m.allowed_positions,m.created_at,m.updated_at')+' ORDER BY m.updated_at DESC';

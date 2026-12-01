@@ -28,7 +28,9 @@ async function ticketEmojis(db){
 }
 const supportRole=discordRoles['Саппорт'];
 const managerRole=discordRoles['Менеджер'];
-const leaders=[managerRole,discordRoles['Младший Администратор'],discordRoles['Администратор']];
+const adminRoles=[discordRoles['Младший Администратор'],discordRoles['Администратор']];
+const leaders=[managerRole,...adminRoles];
+const seniorRoles=[...adminRoles,ownerRole];
 const generalStaff=[supportRole,...leaders];
 const nicknameField={id:'nickname',label:'Ваш никнейм',min:3,max:16,style:1};
 const details=(id,label,placeholder)=>({id,label,placeholder,min:3,max:900,style:2});
@@ -157,7 +159,7 @@ function ticketMessage(ticket,icons,initial=false){
   const answers=JSON.parse(ticket.answers);
   const closed=!!ticket.closed_at;
   const color=ticketColor;
-  const state=closed?`Закрыл <@${ticket.closed_by}>`:ticket.assignee_id?`Принял <@${ticket.assignee_id}>`:'Ожидает сотрудника';
+  const state=closed?`Закрыл <@${ticket.closed_by}>`:ticket.assignee_id?`Взял <@${ticket.assignee_id}>`:'Ожидает сотрудника';
   const safe=value=>value.replace(/@/g,'@\u200b');
   const fields=[
     {name:'Автор',value:`<@${ticket.author_id}>`,inline:true},
@@ -172,7 +174,8 @@ function ticketMessage(ticket,icons,initial=false){
       description:closed?(ticket.delete_after?`Канал удалится <t:${ticket.delete_after}:R>.`:'Переписка доступна для чтения.'):'Если нужно, добавьте детали или скриншоты прямо в этом канале.',fields,
       footer:{text:'Jevox Network · Поддержка'},timestamp:new Date(ticket.created_at*1000).toISOString()}],
     components:[{type:1,components:[
-      {type:2,style:3,label:ticket.assignee_id?'Принят':'Принять',emoji:ticketEmoji(icons,'claim','✅'),custom_id:'jt:claim:'+ticket.id,disabled:closed||!!ticket.assignee_id},
+      {type:2,style:3,label:ticket.assignee_id?'Взят':'Взять',emoji:ticketEmoji(icons,'claim','✅'),custom_id:'jt:claim:'+ticket.id,disabled:closed||!!ticket.assignee_id},
+      ...(!closed&&ticket.assignee_id?[{type:2,style:2,label:'Отменить взятие',custom_id:'jt:unclaim:'+ticket.id}]:[]),
       {type:2,style:4,label:closed?'Закрыт':'Закрыть тикет',emoji:ticketEmoji(icons,'close','🔒'),custom_id:'jt:close:'+ticket.id,disabled:closed},
     ]}],
   };
@@ -233,10 +236,11 @@ async function announceTransitions(env,ticket,icons,channel){
   const {DB:db,DISCORD_BOT_TOKEN:token}=env;
   if(ticket.assignee_id&&!ticket.claim_announced){
     await discordData(token,channel+'/messages','POST',{
-      content:`${emojiText(icons,'claim','✅')} <@${ticket.assignee_id}> принял тикет и ответит в этом канале.`,
-      allowed_mentions:noMentions,nonce:'jc-'+ticket.id,enforce_nonce:true,
+      content:`${emojiText(icons,'claim','✅')} <@${ticket.assignee_id}> взял тикет и ответит в этом канале.`,
+      allowed_mentions:noMentions,nonce:'jc-'+(ticket.claim_event_id||ticket.id),enforce_nonce:true,
     });
-    await db.prepare('UPDATE discord_tickets SET claim_announced=1 WHERE id=?').bind(ticket.id).run();
+    await db.prepare('UPDATE discord_tickets SET claim_announced=1 WHERE id=? AND assignee_id=? AND claim_event_id IS ?')
+      .bind(ticket.id,ticket.assignee_id,ticket.claim_event_id).run();
   }
   if(ticket.closed_at&&!ticket.close_announced){
     await discordData(token,channel+'/messages','POST',{
@@ -412,7 +416,7 @@ export async function ticketInteraction(data,env,ctx){
     return modal(key);
   }
   if(!discordIdValid(data.application_id)||typeof data.token!=='string'||!data.token)return ephemeral('Не удалось открыть действие.');
-  const match=customId.match(/^jt:(open|claim|close):([a-z0-9]+)$/);
+  const match=customId.match(/^jt:(open|claim|unclaim|close):([a-z0-9]+)$/);
   if(!match)return ephemeral('Действие не найдено.');
   const [,action,key]=match;
   if(data.type===5&&action==='open'){
@@ -428,21 +432,32 @@ export async function ticketInteraction(data,env,ctx){
     }));
     return defer();
   }
-  if(data.type!==3||!['claim','close'].includes(action)||!discordIdValid(key)||!discordIdValid(channel))
+  if(data.type!==3||!['claim','unclaim','close'].includes(action)||!discordIdValid(key)||!discordIdValid(channel)||!discordIdValid(data.id))
     return ephemeral('Действие не найдено.');
   ctx.waitUntil(resolveInteraction(env,data,async()=>{
     const db=env.DB;
     const ticket=await db.prepare('SELECT * FROM discord_tickets WHERE id=? AND channel_id=? AND message_id=?')
       .bind(key,channel,data.message?.id??null).first();
     if(!ticket)return 'Тикет не найден.';
-    const staff=staffAccess(ticket,data.member.roles||[]);
+    const roles=data.member.roles||[];
+    if(action==='unclaim'){
+      if(ticket.assignee_id!==user&&!seniorRoles.some(role=>roles.includes(role)))return 'У вас нет прав на это действие.';
+      const released=await db.prepare(`UPDATE discord_tickets
+        SET assignee_id=NULL,claim_event_id=NULL,claim_announced=0,revision=revision+1
+        WHERE id=? AND closed_at IS NULL AND assignee_id=? AND claim_event_id IS ? RETURNING id`)
+        .bind(key,ticket.assignee_id,ticket.claim_event_id).first();
+      if(!released)return 'Тикет уже свободен или закрыт.';
+      await syncTicket(env,key);
+      return 'Взятие отменено. Тикет снова свободен.';
+    }
+    const staff=staffAccess(ticket,roles);
     if(!(staff||action==='close'&&ticket.author_id===user))return 'У вас нет прав на это действие.';
     if(action==='close')return closeTicket(env,key,user);
-    const claimed=await db.prepare(`UPDATE discord_tickets SET assignee_id=?,revision=revision+1
-      WHERE id=? AND closed_at IS NULL AND assignee_id IS NULL RETURNING id`).bind(user,key).first();
-    if(!claimed)return 'Тикет уже принят или закрыт.';
+    const claimed=await db.prepare(`UPDATE discord_tickets SET assignee_id=?,claim_event_id=?,claim_announced=0,revision=revision+1
+      WHERE id=? AND closed_at IS NULL AND assignee_id IS NULL RETURNING id`).bind(user,data.id,key).first();
+    if(!claimed)return 'Тикет уже взят или закрыт.';
     await syncTicket(env,key);
-    return 'Вы приняли тикет.';
+    return 'Вы взяли тикет.';
   }));
   return defer();
 }

@@ -18,7 +18,10 @@ export const canManageManuals = position => hasStaffRank(position, 'Админи
 export const canDeleteFormerRecord = position => hasStaffRank(position, 'Младший Администратор');
 export const isSanctionImmune = position => hasStaffRank(position, 'Младший Администратор');
 
+export const canHideMember = position => hasStaffRank(position, 'Младший Администратор');
+
 export function canAssignPosition(position, target) {
+  if (target === 'Владелец') return position === 'Владелец';
   if (!canEditRoster(position) || !outranks(position, target)) return false;
   if (position === 'Менеджер') return staffPositions.indexOf(target) >= staffPositions.indexOf('Саппорт');
   return position === 'Владелец' || !hasStaffRank(target, 'Младший Администратор');
@@ -29,9 +32,12 @@ export function canManageMember(position, target) {
 }
 
 export function canEditMember(position, target) {
-  return canAssignPosition(position, target) || (position === 'Владелец' && target === 'Владелец');
+  return canAssignPosition(position, target);
 }
 
+export function canRemoveMember(position, target) {
+  return target !== 'Владелец' && canAssignPosition(position, target);
+}
 export function canDiscipline(position, target) {
   return canManageMember(position, target) && !isSanctionImmune(target);
 }

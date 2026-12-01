@@ -5,6 +5,18 @@ const format = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Moscow', dateStyle: 'medium', timeStyle: 'short',
 });
 
+function filterField(name, label, type, placeholder = '') {
+  return `<div class="checks-filter-field">
+    <label for="check-filter-${name}">${label}</label>
+    <div class="checks-filter-input">
+      <input class="input" id="check-filter-${name}" name="${name}" type="${type}" ${type==='search'?`maxlength="100" placeholder="${placeholder}"`:''}>
+      <button class="checks-clear" type="button" data-clear-check-filter="${name}" aria-label="Очистить поле «${label}»" hidden>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </div>`;
+}
+
 export function checksPage(staff, icon, mayDelete) {
   return `<section class="checks-page">
     <header class="checks-heading">
@@ -13,11 +25,11 @@ export function checksPage(staff, icon, mayDelete) {
       <p>${staff ? 'История проверок всех модераторов' : 'Ваши проверки на игровом сервере'}</p>
     </header>
     <form class="panel checks-filters" id="check-filters" data-staff="${staff}" data-can-delete="${staff && mayDelete}">
-      <label>${staff ? 'Ник подозреваемого' : 'Ник игрока'}<input class="input" name="player" type="search" maxlength="100" placeholder="Введите ник"></label>
-      ${staff ? '<label>Ник проверяющего<input class="input" name="moderator" type="search" maxlength="100" placeholder="Введите ник"></label>' : ''}
-      <label>С<input class="input" name="from" type="date"></label>
-      <label>По<input class="input" name="to" type="date"></label>
-      <div class="checks-filter-actions"><button class="button primary" type="submit">${icon('scan')} Найти</button><button class="button" type="reset">Сбросить</button></div>
+      ${filterField('player', staff ? 'Ник подозреваемого' : 'Ник игрока', 'search', 'Введите ник')}
+      ${staff ? filterField('moderator', 'Ник проверяющего', 'search', 'Введите ник') : ''}
+      ${filterField('from', 'С', 'date')}
+      ${filterField('to', 'По', 'date')}
+      <div class="checks-filter-actions"><button class="button primary" type="submit">${icon('scan')} Найти</button></div>
     </form>
     <div id="checks-results" aria-live="polite"><p class="panel checks-empty">Загрузка…</p></div>
   </section>`;
@@ -89,12 +101,26 @@ export async function loadChecks(page = 1) {
 
 export function bindCheckWork({ csrf, showDelete }) {
   document.addEventListener('input', event => {
-    if (!event.target.matches('#check-filters input[type="search"]') || event.isComposing) return;
+    if (!event.target.matches('#check-filters input')) return;
+    event.target.parentElement.querySelector('.checks-clear').hidden = !event.target.value;
+    if (event.target.type !== 'search' || event.isComposing) return;
     const form = event.target.form;
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { if (form.isConnected) loadChecks(); }, 300);
   });
   document.addEventListener('click', event => {
+    const clear = event.target.closest('[data-clear-check-filter]');
+    if (clear) {
+      const field = clear.form.elements.namedItem(clear.dataset.clearCheckFilter);
+      field.value = '';
+      clear.hidden = true;
+      field.focus({preventScroll:true});
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        field.animate([{opacity:.55},{opacity:1}], {duration:180,easing:'ease-out'});
+      }
+      loadChecks();
+      return;
+    }
     const button = event.target.closest('[data-check-page]');
     if (button && !button.disabled) loadChecks(Number(button.dataset.checkPage));
     const remove = event.target.closest('[data-delete-check]');
@@ -134,8 +160,5 @@ export function bindCheckWork({ csrf, showDelete }) {
       errorBox.textContent = error.message || 'Не удалось удалить проверку.';
       submit.disabled = false;
     }
-  });
-  document.addEventListener('reset', event => {
-    if (event.target.id === 'check-filters') queueMicrotask(() => loadChecks());
   });
 }

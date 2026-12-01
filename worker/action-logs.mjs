@@ -30,11 +30,14 @@ export async function actionLogs(db,params) {
     LEFT JOIN auth_users target_user ON target_user.id=a.target_id AND a.action LIKE 'access:%'
     WHERE (?=0 OR a.rowid<?) AND (?='' OR staff.id=?)
       AND a.rowid>COALESCE(controls.hide_logs_through,0)
-      AND a.hidden_from_staff_logs=0
+      AND a.hidden_from_staff_logs=0 AND staff.hidden_from_rosters=0
+      AND COALESCE(m.hidden_from_rosters,0)=0 AND COALESCE(former.hidden_from_rosters,0)=0
+      AND NOT EXISTS (SELECT 1 FROM moderators hidden WHERE hidden.hidden_from_rosters=1
+        AND (hidden.id=s.moderator_id OR (a.action='server_check_deleted' AND hidden.nickname=a.target_id COLLATE NOCASE)))
       AND COALESCE(original.action,a.action) NOT GLOB 'ban_form_*'
     ORDER BY a.rowid DESC LIMIT 41`).bind(before,before,actor,actor).all();
   const entries=results.slice(0,40);
   const {results:actors}=await db.prepare(`
-    SELECT id,nickname AS name FROM moderators ORDER BY nickname COLLATE NOCASE,id`).all();
+    SELECT id,nickname AS name FROM moderators WHERE hidden_from_rosters=0 ORDER BY nickname COLLATE NOCASE,id`).all();
   return json({entries,actors,next:results.length>40?entries.at(-1).cursor:null});
 }

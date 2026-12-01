@@ -668,15 +668,56 @@ test('Rank limits apply to management, appointments, and sanctions',async()=>{
     const {history}=await (await f.request('/api/staff/target/profile',{headers})).json();
     assert.deepEqual(history.sanctions,[]);
   }
-  assert.equal((await change('Владелец')).status,403);
   assert.equal((await change('Джуниор')).status,403);
+  setPosition.run('Джуниор','target');
+  assert.equal((await change('Владелец')).status,200);
+  assert.equal((await change('Владелец','actor')).status,403);
   setPosition.run('Администратор','actor');
   assert.equal((await request('/api/admin/moderators/target/remove',{reason:'Проверка'})).status,403);
   setPosition.run('Владелец','actor');
   const staff={nickname:'ThirdOwner',discordId:'1572356030611067001',position:'Владелец',realName:'Test Name',birthDate:'2000-01-01',vkId:'123'};
-  assert.equal((await request('/api/admin/moderators',staff)).status,403);
+  assert.equal((await request('/api/admin/moderators',staff)).status,409);
   assert.equal((await request('/api/admin/moderators',{...staff,position:'Джуниор'})).status,201);
   assert.throws(()=>f.DB.raw.exec("UPDATE moderators SET position='Владелец' WHERE nickname='ThirdOwner'"),/OWNER_LIMIT/);
+ }finally{await f.close()}
+});
+
+test('Roster visibility is managed by junior administrators and is enforced across staff listings',async()=>{
+ const f=setup({position:'Менеджер'});
+ try{
+  const {sessionCookie}=await login(f),headers={Cookie:sessionCookie};
+  const get=path=>f.request(path,{headers});
+  const {csrf}=await (await get('/api/auth/session')).json();
+  const post=(path,input)=>f.request(path,{method:'POST',
+    headers:{...headers,Origin:f.env.PUBLIC_URL,'X-CSRF-Token':csrf,'Content-Type':'application/json'},
+    body:JSON.stringify(input)});
+  const role=f.DB.raw.prepare("UPDATE moderators SET position=? WHERE id='actor'");
+  const base={nickname:'HiddenStaff',discordId:'1572356030611667001',position:'Саппорт',
+    realName:'Test Hidden Person',birthDate:'2000-01-01',telegramId:'765',hiddenFromRosters:true};
+  assert.equal((await post('/api/admin/moderators',base)).status,403);
+  role.run('Младший Администратор');
+  assert.equal((await post('/api/admin/moderators',base)).status,201);
+  const management=await (await get('/api/admin/moderators')).json();
+  const member=management.moderators.find(row=>row.nickname===base.nickname);
+  assert.equal(member.hidden_from_rosters,1);
+  assert.equal((await get('/api/staff/'+member.id+'/profile')).status,200);
+  assert.deepEqual((await (await get('/api/staff?q=Test%20Hidden')).json()).users,[]);
+  assert.ok(!(await (await get('/api/server/leaderboard')).json()).staff.some(row=>row.id===member.id));
+  const logs=await (await get('/api/action-logs')).json();
+  assert.ok(!logs.actors.some(row=>row.id===member.id));
+  assert.ok(!logs.entries.some(row=>row.target===base.nickname));
+  f.DB.raw.prepare("INSERT INTO server_checks VALUES ('hidden-check','Player','uuid','HIDDENSTAFF','staff-uuid','',100,200,'','check',0,'')").run();
+  assert.deepEqual((await (await get('/api/server/staff-checks?moderator=HiddenStaff')).json()).items,[]);
+  role.run('Спектатор');
+  assert.equal((await get('/api/staff/'+member.id+'/profile')).status,404);
+  assert.equal((await get('/api/admin/moderators')).status,403);
+  role.run('Менеджер');
+  const editPath='/api/admin/moderators/'+member.id+'/edit';
+  assert.equal((await post(editPath,{...base,hiddenFromRosters:false})).status,403);
+  role.run('Младший Администратор');
+  assert.equal((await post(editPath,{...base,hiddenFromRosters:false})).status,200);
+  assert.equal((await (await get('/api/staff?q=HiddenStaff')).json()).users[0].id,member.id);
+  assert.equal((await (await get('/api/server/staff-checks?moderator=HiddenStaff')).json()).items[0].id,'hidden-check');
  }finally{await f.close()}
 });
 
@@ -693,6 +734,10 @@ test('Profile banners are personal, persistent and restricted by the current pos
   assert.equal((await save('forest',headers)).status,403);
   assert.equal((await save('unknown')).status,400);
   assert.equal((await save('blood')).status,403);
+  for(const banner of ['mushroom','desert']){
+    assert.equal((await save(banner)).status,200);
+    assert.equal(await view(),banner);
+  }
   assert.equal((await save('city')).status,200);
   assert.equal((await session()).user.profileBanner,'city');
   assert.equal(await view(),'city');
@@ -790,12 +835,19 @@ test('Discord roster creates one panel and edits it after a promotion and remova
  try{
    const add=DB.raw.prepare("INSERT INTO moderators (id,nickname,position,real_name,birth_date,telegram_id,created_at,created_by) VALUES (?,?,?,'Test Name','2000-01-01',?,1,'test')");
    add.run('a','1pirs','Владелец','1');add.run('b','Cvasolir','Администратор','2');add.run('c','Test_Member','Шериф','3');
+   add.run('d','HiddenDiscord','Джуниор','4');
+   DB.raw.exec("UPDATE moderators SET hidden_from_rosters=1 WHERE id='d'");
    await Promise.all([refreshDiscordRoster(env,bytes),refreshDiscordRoster(env,bytes)]);
    assert.equal(created,1);
    assert.equal(emojis.size,11);
    assert.equal(writes[0].embeds.length,4);
    const styled=rosterPayload([{nickname:'ExampleAdmin',position:'Младший Администратор'}],new Map());
    assert.equal(styled.embeds[0].author,undefined);
+   assert.equal(styled.embeds[0].color,0xf6ce64);
+   assert.match(styled.embeds[1].title,/Junior Administrator$/);
+   assert.ok(!JSON.stringify(writes[0]).includes('HiddenDiscord'));
+   assert.match(writes[0].embeds[1].title,/Owner$/);
+   assert.equal(writes[0].embeds[2].color,0xe44741);
    assert.match(styled.embeds[0].image.url,/^attachment:\/\/jevox-team-153c5885[.]png$/);
    assert.equal(styled.embeds[1].color,0xf4cf58);
    assert.match(writes[0].embeds[1].description,/<:jhead_1pirs:[0-9]+> \*\*1pirs\*\*/);
@@ -809,7 +861,7 @@ test('Discord roster creates one panel and edits it after a promotion and remova
    assert.equal(created,1);
    assert.equal(writes.length,2);
    assert.equal(emojis.size,11);
-   assert.match(writes[1].embeds[2].title,/Саппорт/);
+   assert.match(writes[1].embeds[2].title,/Support/);
    assert.ok(!JSON.stringify(writes[1]).includes('Cvasolir'));
    assert.equal(DB.raw.prepare('SELECT message_id FROM discord_roster_board WHERE id=1').get().message_id,messageId);
    assert.equal(DB.raw.prepare('SELECT COUNT(*) AS n FROM discord_roster_notices').get().n,0);
@@ -1134,12 +1186,31 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    const results=await Promise.all([controls('claim',complaint,staff,discordRoles['Менеджер']),controls('claim',complaint,secondStaff,discordRoles['Владелец'])]);
    assert.ok(results.every(item=>item.reply.type===5));
    await settle();
-   assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&x.body.content==='Вы приняли тикет.').length,1);
-   assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&/уже принят/.test(x.body.content)).length,1);
+   assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&x.body.content==='Вы взяли тикет.').length,1);
+   assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&/уже взят/.test(x.body.content)).length,1);
    const card='/channels/'+complaint.channel_id+'/messages/'+complaint.message_id;
    assert.equal(calls.find(x=>x.path===card).body.components[0].components[0].disabled,true);
    const channelPath='/channels/'+complaint.channel_id;
-   assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jc-'+complaint.id).length,1);
+   const claim=DB.raw.prepare('SELECT assignee_id,claim_event_id FROM discord_tickets WHERE id=?');
+   const original=claim.get(complaint.id);
+   assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jc-'+original.claim_event_id).length,1);
+   const buttonNames=()=>calls.filter(x=>x.path===card).at(-1).body.components[0].components.map(button=>button.label);
+   assert.ok(buttonNames().includes('Отменить взятие'));
+   await controls('unclaim',complaint,author,discordRoles['Менеджер']);
+   await settle();
+   assert.match(calls.at(-1).body.content,/нет прав/);
+   assert.equal(claim.get(complaint.id).assignee_id,original.assignee_id);
+   await controls('unclaim',complaint,original.assignee_id);
+   await settle();
+   assert.equal(claim.get(complaint.id).assignee_id,null);
+   assert.deepEqual(buttonNames(),['Взять','Закрыть тикет']);
+   const reclaimed=await controls('claim',complaint,staff,discordRoles['Менеджер']);
+   await settle();
+   assert.equal(claim.get(complaint.id).assignee_id,staff);
+   assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jc-'+reclaimed.id).length,1);
+   await controls('unclaim',complaint,secondStaff,discordRoles['Младший Администратор']);
+   await settle();
+   assert.equal(claim.get(complaint.id).assignee_id,null);
    const command=(name,ticket,user,role,options=[])=>send({type:2,data:{name,options}},ticket.channel_id,user,[role]);
    const guest='1573750022762401906';
    await command('add',complaint,staff,discordRoles['Менеджер'],[{name:'user',value:guest}]);

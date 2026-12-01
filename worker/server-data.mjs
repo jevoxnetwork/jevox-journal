@@ -33,6 +33,8 @@ export async function serverData(request,env,session,url) {
  const player=(params.get('player')||'').trim();
  if(kind==='checks'){
   if(staffChecks){
+   filters.push(`NOT EXISTS (SELECT 1 FROM moderators hidden WHERE hidden.hidden_from_rosters=1
+     AND hidden.nickname COLLATE NOCASE IN (server_checks.moderator,server_checks.player,server_checks.removed_by))`);
    const moderator=(params.get('moderator')||'').trim();
    if(moderator.length>100)return json({error:'Слишком длинный запрос.'},400);
    if(moderator){filters.push('instr(lower(moderator),lower(?))>0');args.push(moderator)}
@@ -102,6 +104,7 @@ async function staffLeaderboard(db,monthly) {
       LEFT JOIN checks c ON c.nickname=lower(m.nickname)
       LEFT JOIN punishments p ON p.nickname=lower(m.nickname)
       LEFT JOIN staff_journal_controls a ON ?1=0 AND a.moderator_id=m.id
+      WHERE m.hidden_from_rosters=0
       ORDER BY m.nickname COLLATE NOCASE,m.id
     `).bind(start,now).all(),
     db.prepare("SELECT kind FROM server_sync WHERE kind IN ('checks','punishments')").all(),
