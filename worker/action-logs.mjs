@@ -1,17 +1,22 @@
-import { canViewStaff } from './staff-positions.mjs';
+import { canEditRoster, canViewStaff } from './staff-positions.mjs';
 import { json } from './security.mjs';
 
 export function canReadActionLogs(session) {
   return session?.status==='active' && canViewStaff(session.journal_position);
 }
 
-export async function actionLogs(db,params) {
+export async function actionLogs(db,params,session) {
+  const canIdentifyHidden = Number(canEditRoster(session.journal_position));
   const actor=params.get('actor')||'';
   const before=Number(params.get('before')||0);
   if(actor.length>100||!Number.isSafeInteger(before)||before<0)return json({error:'Неверные параметры поиска.'},400);
   const {results}=await db.prepare(`
-    SELECT a.rowid AS cursor,a.action,a.created_at,staff.nickname AS actor,
-      COALESCE(s.moderator_name,m.nickname,former.nickname,manual.title,target_user.display_name,a.target_id) AS target,
+    SELECT a.rowid AS cursor,a.action,a.created_at,
+      CASE WHEN ?3=0 AND staff.hidden_from_rosters=1 THEN 'Скрытый сотрудник'
+           ELSE staff.nickname END AS actor,
+      CASE WHEN ?3=0 AND (m.hidden_from_rosters=1 OR former.hidden_from_rosters=1)
+           THEN 'Скрытый сотрудник'
+           ELSE COALESCE(s.moderator_name,m.nickname,former.nickname,manual.title,target_user.display_name,a.target_id) END AS target,
       CASE WHEN s.id IS NOT NULL THEN s.reason
            WHEN a.action='moderator_removed' THEN former.removal_reason END AS reason,
       s.type AS sanction_type
@@ -28,14 +33,16 @@ export async function actionLogs(db,params) {
       AND a.action LIKE 'moderator_%'
     LEFT JOIN manuals manual ON manual.id=a.target_id AND a.action LIKE 'manual_%'
     LEFT JOIN auth_users target_user ON target_user.id=a.target_id AND a.action LIKE 'access:%'
-    WHERE (?=0 OR a.rowid<?) AND (?='' OR staff.id=?)
+    WHERE (?1=0 OR a.rowid<?1)
+      AND (?2='' OR (staff.id=?2 AND (staff.hidden_from_rosters=0 OR ?3=1)))
       AND a.rowid>COALESCE(controls.hide_logs_through,0)
-      AND a.hidden_from_staff_logs=0 AND staff.hidden_from_rosters=0
-      AND COALESCE(m.hidden_from_rosters,0)=0 AND COALESCE(former.hidden_from_rosters,0)=0
+      AND a.hidden_from_staff_logs=0
+      AND (a.action='moderator_added' OR (staff.hidden_from_rosters=0
+        AND COALESCE(m.hidden_from_rosters,0)=0 AND COALESCE(former.hidden_from_rosters,0)=0))
       AND NOT EXISTS (SELECT 1 FROM moderators hidden WHERE hidden.hidden_from_rosters=1
         AND (hidden.id=s.moderator_id OR (a.action='server_check_deleted' AND hidden.nickname=a.target_id COLLATE NOCASE)))
       AND COALESCE(original.action,a.action) NOT GLOB 'ban_form_*'
-    ORDER BY a.rowid DESC LIMIT 41`).bind(before,before,actor,actor).all();
+    ORDER BY a.rowid DESC LIMIT 41`).bind(before,actor,canIdentifyHidden).all();
   const entries=results.slice(0,40);
   const {results:actors}=await db.prepare(`
     SELECT id,nickname AS name FROM moderators WHERE hidden_from_rosters=0 ORDER BY nickname COLLATE NOCASE,id`).all();

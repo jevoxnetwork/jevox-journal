@@ -232,7 +232,7 @@ export function createHandler(assetMap, dependencies = {}) {
     if(path==='/api/action-logs'&&request.method==='GET') {
       const session=await getSession();
       if(!canReadActionLogs(session))return json({error:'Нет доступа.'},403);
-      return actionLogs(db().db,url.searchParams);
+      return actionLogs(db().db,url.searchParams,session);
     }
     if(path==='/api/me/profile/banner'&&request.method==='POST') {
       const session=await getSession();
