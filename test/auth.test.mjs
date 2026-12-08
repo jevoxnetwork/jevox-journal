@@ -818,7 +818,8 @@ test('Discord roster creates one panel and edits it after a promotion and remova
    writes.push(payload);
    uploads++;
    const url='https://cdn.discordapp.com/attachments/'+discordRosterChannel+'/'+String(next++)+'/'+file.name+'?signed=1';
-   posted={id:messageId,attachments:[],embeds:[{...payload.embeds[0],image:{url}},...payload.embeds.slice(1)]};
+   posted={id:messageId,attachments:[],flags:payload.flags,components:structuredClone(payload.components)};
+   posted.components[0].components[0].items[0].media.url=url;
    return Response.json(posted);
  };
  t.mock.method(globalThis,'fetch',async(url,options)=>{
@@ -848,19 +849,19 @@ test('Discord roster creates one panel and edits it after a promotion and remova
    await Promise.all([refreshDiscordRoster(env,bytes),refreshDiscordRoster(env,bytes)]);
    assert.equal(created,1);
    assert.equal(emojis.size,11);
-   assert.equal(writes[0].embeds.length,4);
+   assert.equal(writes[0].flags,32768);
+   assert.equal(writes[0].components.length,4);
+   assert.equal(writes[0].embeds,undefined);
+   assert.ok(writes[0].components.every(component=>component.type===17&&component.accent_color===undefined));
    const styled=rosterPayload([{nickname:'ExampleAdmin',position:'Младший Администратор'}],new Map());
-   assert.equal(styled.embeds[0].author,undefined);
-   assert.equal(styled.embeds[0].color,0xf6ce64);
-   assert.match(styled.embeds[1].title,/Junior Administrator$/);
+   assert.match(styled.components[1].components[0].content,/Junior Administrator/);
    assert.ok(!JSON.stringify(writes[0]).includes('HiddenDiscord'));
-   assert.match(writes[0].embeds[1].title,/Owner$/);
-   assert.equal(writes[0].embeds[2].color,0xe44741);
-   assert.match(styled.embeds[0].image.url,/^attachment:\/\/jevox-team-153c5885[.]png$/);
-   assert.equal(styled.embeds[1].color,0xf4cf58);
-   assert.match(writes[0].embeds[1].description,/<:jhead_1pirs:[0-9]+> \*\*1pirs\*\*/);
-   assert.match(writes[0].embeds[2].description,/<:jhead_cvasolir:[0-9]+>/);
-   assert.match(writes[0].embeds[3].description,/<:jhead_test_member:[0-9]+>/);
+   assert.match(styled.components[0].components[0].items[0].media.url,/^attachment:\/\/jevox-team-153c5885[.]png$/);
+   const blocks=writes[0].components;
+   assert.match(blocks[1].components[0].content,/Owner/);
+   assert.match(blocks[1].components[0].content,/<:jhead_1pirs:[0-9]+> \*\*1pirs\*\*/);
+   assert.match(blocks[2].components[0].content,/<:jhead_cvasolir:[0-9]+>/);
+   assert.match(blocks[3].components[0].content,/<:jhead_test_member:[0-9]+>/);
    assert.equal(writes[0].allowed_mentions.parse.length,0);
    await refreshDiscordRoster(env,bytes);
    assert.equal(writes.length,1);
@@ -869,20 +870,23 @@ test('Discord roster creates one panel and edits it after a promotion and remova
    assert.equal(created,1);
    assert.equal(writes.length,2);
    assert.equal(emojis.size,11);
-   assert.match(writes[1].embeds[2].title,/Support/);
+   assert.match(writes[1].components[2].components[0].content,/Support/);
+   assert.deepEqual(writes[1].embeds,[]);
+   assert.equal(writes[1].content,null);
    assert.ok(!JSON.stringify(writes[1]).includes('Cvasolir'));
    assert.equal(DB.raw.prepare('SELECT message_id FROM discord_roster_board WHERE id=1').get().message_id,messageId);
    assert.equal(DB.raw.prepare('SELECT COUNT(*) AS n FROM discord_roster_notices').get().n,0);
    assert.equal(uploads,2);
-   posted.embeds[0].image.url='https://example.com/old-banner.png';
+   posted={id:messageId,embeds:[{image:{url:'https://example.com/old-banner.png'}}]};
    DB.raw.exec('UPDATE discord_roster_board SET verified_at=0');
    await refreshDiscordRoster(env,bytes);
    assert.equal(uploads,3);
    assert.equal(created,1);
-   assert.match(posted.embeds[0].image.url,/jevox-team-153c5885[.]png/);
+   assert.match(posted.components[0].components[0].items[0].media.url,/jevox-team-153c5885[.]png/);
    const huge=rosterPayload(Array.from({length:900},(_,i)=>({nickname:'Moderator_'+i,position:i<450?'Владелец':'Джуниор'})),new Map());
-   assert.ok(huge.embeds.every(embed=>(embed.description?.length??0)<=4096));
-   assert.ok(huge.embeds.reduce((sum,entry)=>sum+(entry.title?.length??0)+(entry.description?.length??0)+(entry.author?.name.length??0)+(entry.footer?.text.length??0),0)<=6000);
+   const hugeChildren=huge.components.flatMap(component=>component.components);
+   assert.ok(hugeChildren.every(component=>(component.content?.length??0)<=2000));
+   assert.ok(huge.components.length+hugeChildren.length<=40);
  }finally{DB.raw.close();}
 });
 
@@ -1111,7 +1115,7 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    if(path==='/channels/'+ticketPanelChannel)return Response.json({guild_id:discordGuild,type:0});
    if(path==='/channels/'+ticketCategory)return Response.json({guild_id:discordGuild,type:4});
    if(path==='/channels/'+ticketPanelChannel+'/messages'||path==='/channels/'+ticketPanelChannel+'/messages/'+panelMessage)
-     return Response.json({id:panelMessage,components:body.components});
+     return Response.json({id:panelMessage,flags:body.flags,components:body.components});
    if(path==='/guilds/'+discordGuild+'/channels'&&request.method==='POST')return Response.json({id:nextId()});
    if(/\/channels\/\d+\/messages$/.test(path))return Response.json({id:nextId()});
    return Response.json({});
@@ -1137,15 +1141,22 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    await Promise.all([publishTicketPanel(env),publishTicketPanel(env)]);
    const panel=calls.find(x=>x.path==='/channels/'+ticketPanelChannel+'/messages').body;
    assert.equal(calls.filter(x=>x.path==='/channels/'+ticketPanelChannel+'/messages').length,1);
-   const panelButtons=panel.components[0].components;
+   const frameFor=payload=>payload.components.find(component=>component.type===17);
+   const buttonsFor=payload=>frameFor(payload).components.find(component=>component.type===1).components;
+   const bannerFor=payload=>frameFor(payload).components.find(component=>component.type===12).items[0].media.url;
+   const panelButtons=buttonsFor(panel);
    assert.deepEqual(panelButtons.map(button=>button.custom_id),['jt:topic:support','jt:topic:complaint','jt:topic:other']);
    assert.ok(panelButtons.every(button=>button.type===2&&button.style===2&&button.emoji.id));
-   assert.match(panel.embeds[0].image.url,/discord-ticket-support-v3[.]jpg$/);
-   assert.ok(panel.embeds.every(embed=>embed.color===0x313338));
+   assert.match(bannerFor(panel),/discord-ticket-support-v3[.]jpg$/);
+   assert.equal(panel.flags,32768);
+   assert.equal(frameFor(panel).accent_color,undefined);
    DB.raw.exec('UPDATE discord_ticket_panel SET layout_version=0');
    await publishTicketPanel(env);
    assert.equal(calls.filter(x=>x.path==='/channels/'+ticketPanelChannel+'/messages'&&x.method==='POST').length,1);
-   assert.equal(calls.filter(x=>x.path==='/channels/'+ticketPanelChannel+'/messages/'+panelMessage&&x.method==='PATCH').length,1);
+   const edits=calls.filter(x=>x.path==='/channels/'+ticketPanelChannel+'/messages/'+panelMessage&&x.method==='PATCH');
+   assert.equal(edits.length,1);
+   assert.equal(edits[0].body.content,null);
+   assert.deepEqual(edits[0].body.embeds,[]);
    assert.equal(DB.raw.prepare('SELECT message_id FROM discord_ticket_panel WHERE id=1').get().message_id,panelMessage);
    const expected={
      support:{fields:['nickname','problem'],pings:[discordRoles['Саппорт'],'1548515256828039168']},
@@ -1177,11 +1188,12 @@ test('Discord tickets publish one panel, create private channels, allow one staf
          [discordRoles['Владелец'],discordRoles['Саппорт'],discordRoles['Менеджер'],discordRoles['Младший Администратор'],discordRoles['Администратор']]);
      assert.equal(channel.permission_overwrites.at(-2).id,author);
      const notice=calls.find(x=>x.path==='/channels/'+ticket.channel_id+'/messages').body;
-     assert.equal(notice.embeds[0].image.url,panel.embeds[0].image.url);
-     assert.ok(notice.embeds.every(embed=>embed.color===0x313338));
+     assert.equal(bannerFor(notice),bannerFor(panel));
+     assert.equal(notice.flags,32768);
+     assert.equal(frameFor(notice).accent_color,undefined);
      assert.deepEqual(notice.allowed_mentions,{parse:[],users:[author],roles:item.pings});
-     assert.ok(item.pings.every(role=>notice.content.includes('<@&'+role+'>')));
-     assert.ok(notice.embeds.every(embed=>!embed.fields?.some(field=>field.name==='Приоритет')));
+     assert.ok(item.pings.every(role=>notice.components[0].content.includes('<@&'+role+'>')));
+     assert.ok(!JSON.stringify(notice).includes('Приоритет'));
      assert.ok(!JSON.stringify(notice).includes('@everyone'));
      assert.match(calls.at(-1).body.content,new RegExp(ticket.channel_id));
    }
@@ -1197,12 +1209,12 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&x.body.content==='Вы взяли тикет.').length,1);
    assert.equal(calls.slice(before).filter(x=>x.path.includes('/messages/@original')&&/уже взят/.test(x.body.content)).length,1);
    const card='/channels/'+complaint.channel_id+'/messages/'+complaint.message_id;
-   assert.equal(calls.find(x=>x.path===card).body.components[0].components[0].disabled,true);
+   assert.equal(buttonsFor(calls.find(x=>x.path===card).body)[0].disabled,true);
    const channelPath='/channels/'+complaint.channel_id;
    const claim=DB.raw.prepare('SELECT assignee_id,claim_event_id FROM discord_tickets WHERE id=?');
    const original=claim.get(complaint.id);
    assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jc-'+original.claim_event_id).length,1);
-   const buttonNames=()=>calls.filter(x=>x.path===card).at(-1).body.components[0].components.map(button=>button.label);
+   const buttonNames=()=>buttonsFor(calls.filter(x=>x.path===card).at(-1).body).map(button=>button.label);
    assert.ok(buttonNames().includes('Отменить взятие'));
    await controls('unclaim',complaint,author,discordRoles['Менеджер']);
    await settle();
@@ -1240,7 +1252,7 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    const authorOverwrite=locked.body.permission_overwrites.find(x=>x.id===author);
    assert.equal(BigInt(authorOverwrite.deny)&2048n,2048n);
    assert.equal(BigInt(authorOverwrite.allow)&1024n,1024n);
-   assert.ok(calls.filter(x=>x.path===card).at(-1).body.components[0].components.every(x=>x.disabled));
+   assert.ok(buttonsFor(calls.filter(x=>x.path===card).at(-1).body).every(x=>x.disabled));
    assert.ok(locked.body.permission_overwrites.some(overwrite=>overwrite.id===guest&&BigInt(overwrite.deny)&2048n));
    assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jx-'+complaint.id).length,1);
    const closed=DB.raw.prepare('SELECT closed_at,delete_after FROM discord_tickets WHERE id=?').get(complaint.id);

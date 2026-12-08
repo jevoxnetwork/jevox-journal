@@ -1,6 +1,7 @@
 import {headPirs,headCvasolir,ownerIcon,adminIcon,juniorAdminIcon,managerIcon,spectatorIcon,supportIcon,sheriffIcon,juniorIcon} from './discord-roster-art.mjs';
 import {discordGuild,discordIdValid,discordRequest} from './discord-api.mjs';
 import {staffPositions} from './staff-positions.mjs';
+import {bannerGallery, clearLegacyLayout, componentsV2, frame, textDisplay} from './discord-components.mjs';
 
 export const discordRosterChannel='1573744488415756450';
 const bannerBase='https://jevox-discord-presence.1pirs.workers.dev/skins/discord-roster-banner';
@@ -10,14 +11,14 @@ const endpoint='/channels/'+discordRosterChannel;
 const noMentions={parse:[]};
 const legacyMarker='Команда проекта · Jevox Network';
 const roleStyles=[
-  ['owner','Owner','💎',0xb095f5,ownerIcon,'Поддерживают развитие и работоспособность проекта'],
-  ['admin','Admin','🛡️',0xe44741,adminIcon,'Поддерживают работоспособность проекта и нижестоящей администрации'],
-  ['junior_admin','Junior Administrator','🔰',0xf4cf58,juniorAdminIcon,'Следят за всей младшей администрацией'],
-  ['manager','Manager','🧭',0x8e50dc,managerIcon,'Проводят набор в состав проекта, помогают нижестоящему персоналу'],
-  ['spectator','Spectator','👁️',0xf06bb8,spectatorIcon,'Специалисты по проверкам игроков на наличие запрещённых модификаций'],
-  ['support','Support','🛟',0xf28c3b,supportIcon,'Сотрудники проекта работающие в Discord поддержке'],
-  ['sheriff','Sheriff','⭐',0xe7b760,sheriffIcon,'Сотрудники проекта следящие за порядком на проекте, и редко проводящие проверки игроков на наличие запрещённых модификаций'],
-  ['junior','Junior','🌱',0x65bffa,juniorIcon,'Сотрудники проекта следящие за порядком на проекте'],
+  ['owner','Owner','💎',ownerIcon,'Поддерживают развитие и работоспособность проекта'],
+  ['admin','Admin','🛡️',adminIcon,'Поддерживают работоспособность проекта и нижестоящей администрации'],
+  ['junior_admin','Junior Administrator','🔰',juniorAdminIcon,'Следят за всей младшей администрацией'],
+  ['manager','Manager','🧭',managerIcon,'Проводят набор в состав проекта, помогают нижестоящему персоналу'],
+  ['spectator','Spectator','👁️',spectatorIcon,'Специалисты по проверкам игроков на наличие запрещённых модификаций'],
+  ['support','Support','🛟',supportIcon,'Сотрудники проекта работающие в Discord поддержке'],
+  ['sheriff','Sheriff','⭐',sheriffIcon,'Сотрудники проекта следящие за порядком на проекте, и редко проводящие проверки игроков на наличие запрещённых модификаций'],
+  ['junior','Junior','🌱',juniorIcon,'Сотрудники проекта следящие за порядком на проекте'],
 ];
 const nameFor=nick=>/^[A-Za-z0-9_]{3,16}$/.test(nick)?'jhead_'+nick.toLowerCase():'jhead_steve';
 const roleName=style=>'jrole_'+style[0];
@@ -45,7 +46,7 @@ async function headSource(nick){
 
 async function syncEmojis(env,roster,emojis){
   const desired=new Map(roster.map(({nickname})=>[nameFor(nickname),()=>headSource(nickname)]));
-  for(const style of roleStyles)desired.set(roleName(style),()=>style[4]);
+  for(const style of roleStyles)desired.set(roleName(style),()=>style[3]);
   const missing=[...desired.keys()].filter(name=>!emojis.has(name)).slice(0,12);
   if(!missing.length)return false;
   const token=env.DISCORD_BOT_TOKEN;
@@ -77,32 +78,31 @@ function emoji(emojis,name,fallback){
 }
 
 export function rosterPayload(staff,emojis){
-  const groups=staffPositions.map((position,i)=>({position,style:roleStyles[i],members:staff.filter(person=>person.position===position)}));
-  const embeds=[{color:0xf6ce64,image:{url:banner}}];
+  const frames=[frame(bannerGallery(banner,'Команда проекта Jevox Network'))];
   let budget=5000;
-  for(const {style,members} of groups){
+  for(const [index,position] of staffPositions.entries()){
+    const members=staff.filter(person=>person.position===position);
     if(!members.length)continue;
-    const [name,label,icon,color,,description]=style;
-    const title=`${emoji(emojis,'jrole_'+name,icon)} ${label}`;
-    const lines=[];
-    let size=description.length+64;
+    const [name,label,icon,,description]=roleStyles[index];
+    const title=`### ${emoji(emojis,'jrole_'+name,icon)} ${label}`;
+    const content=[title+'\n'+description+'\n'];
+    let displayed=0;
     for(const {nickname} of members){
       const line=`> ${emoji(emojis,nameFor(nickname),'🧱')} **${escapeNickname(nickname)}**`;
-      if(size+line.length>Math.min(4000,budget))break;
-      lines.push(line);
-      size+=line.length+1;
+      if(line.length+1>budget)break;
+      if(content.at(-1).length+line.length+1>1800)content.push(line);
+      else content[content.length-1]+='\n'+line;
+      displayed++;
+      budget-=line.length+1;
     }
-    if(lines.length<members.length)lines.push(`… и ещё ${members.length-lines.length}`);
-    embeds.push({title,color,description:description+'\n\n'+lines.join('\n')});
-    budget-=size+title.length;
+    if(displayed<members.length)content[content.length-1]+=`\n… и ещё ${members.length-displayed}`;
+    frames.push(frame(...content.map(textDisplay)));
   }
-  if(embeds.length===1)embeds[0].description='В составе пока нет сотрудников.';
-  embeds.at(-1).footer={text:'Jevox Network · Состав обновляется автоматически'};
-  return {allowed_mentions:noMentions,embeds};
+  if(frames.length===1)frames[0].components.push(textDisplay('В составе пока нет сотрудников.'));
+  return {flags:componentsV2,allowed_mentions:noMentions,components:frames};
 }
 
-function hasRosterBanner(message){
-  const image=message?.embeds?.[0]?.image?.url;
+function isRosterBanner(image){
   if(!image)return false;
   if(image===banner)return true;
   try{
@@ -113,9 +113,15 @@ function hasRosterBanner(message){
   }catch{return false;}
 }
 
+function hasRosterBanner(message){
+  const gallery=message?.components?.[0]?.components?.find(component=>component.type===12);
+  return Boolean(message?.flags&componentsV2)&&isRosterBanner(gallery?.items?.[0]?.media?.url);
+}
+
 async function writeBoard(token,path,method,payload,bytes){
   const form=new FormData();
-  form.append('payload_json',JSON.stringify({...payload,attachments:[{id:0,filename:bannerFilename}]}));
+  const layout=method==='PATCH'?clearLegacyLayout(payload):payload;
+  form.append('payload_json',JSON.stringify({...layout,attachments:[{id:0,filename:bannerFilename}]}));
   form.append('files[0]',new Blob([bytes],{type:'image/png'}),bannerFilename);
   let message=await api(token,path,method,form);
   if(!hasRosterBanner(message)&&discordIdValid(message?.id)){
@@ -146,7 +152,7 @@ export async function refreshDiscordRoster(env,bytes){
     const checksum=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)))),n=>n.toString(16).padStart(2,'0')).join('');
     const timestamp=Math.floor(Date.now()/1000);
     if(messageId&&checksum===fingerprint&&timestamp-verified<180)return;
-    payload.embeds.at(-1).timestamp=new Date().toISOString();
+    payload.components.at(-1).components.push(textDisplay(`-# Jevox Network · Состав обновляется автоматически · <t:${timestamp}:f>`));
     if(messageId){
       const path=endpoint+'/messages/'+messageId;
       const response=await discordRequest(token,path,'GET');
@@ -167,7 +173,7 @@ export async function refreshDiscordRoster(env,bytes){
     if(recent.ok){
       const bot=await api(token,'/users/@me','GET');
       posted=(await recent.json()).find(message=>message.author?.id===bot.id&&
-        (hasRosterBanner(message)||message.embeds?.[0]?.image?.url?.startsWith(bannerBase)||message.embeds?.[0]?.author?.name===legacyMarker));
+        (hasRosterBanner(message)||isRosterBanner(message.embeds?.[0]?.image?.url)||message.embeds?.[0]?.image?.url?.startsWith(bannerBase)||message.embeds?.[0]?.author?.name===legacyMarker));
     }
     posted=posted
       ?await writeBoard(token,endpoint+'/messages/'+posted.id,'PATCH',payload,bytes)

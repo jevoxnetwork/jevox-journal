@@ -1,13 +1,13 @@
 import {json} from './security.mjs';
 import {ticketArt} from './discord-ticket-art.mjs';
 import {discordGuild,discordRoles,discordIdValid,discordRequest} from './discord-api.mjs';
+import {bannerGallery, clearLegacyLayout, componentsV2, frame, textDisplay} from './discord-components.mjs';
 
 export const ticketPanelChannel='1573750022762401943';
 export const ticketCategory='1574293079656103976';
 const selection='jt:topic';
 const topicButton='jt:topic:';
-const panelVersion=4;
-const ticketColor=0x313338;
+const panelVersion=5;
 const ownerRole=discordRoles['Владелец'];
 const commandVersion=2;
 const commandDefinitions=[
@@ -47,7 +47,12 @@ const known=key=>typeof key==='string'&&Object.hasOwn(categories,key);
 const noMentions={parse:[]};
 const ephemeral=content=>json({type:4,data:{content,flags:64,allowed_mentions:noMentions}});
 const defer=()=>json({type:5,data:{flags:64}});
-const panelMarker=(message,botId)=>message?.author?.id===botId&&message.components?.some(row=>row.components?.some(component=>component.custom_id===selection||component.custom_id?.startsWith(topicButton)));
+function messageControls(message){
+  return (message.components||[]).flatMap(component=>component.type===17?component.components:[component])
+    .filter(component=>component.type===1).flatMap(row=>row.components);
+}
+const panelMarker=(message,botId)=>message?.author?.id===botId&&messageControls(message).some(component=>
+  component.custom_id===selection||component.custom_id?.startsWith(topicButton));
 const topicMarker=id=>'Jevox Support · Ticket '+id;
 const viewChannel=1n<<10n;
 const sendMessages=1n<<11n;
@@ -62,14 +67,17 @@ const readBits=String(viewChannel|readHistory);
 const writeDeny=String(sendMessages|createPublicThreads|createPrivateThreads|sendInThreads);
 
 function panelPayload(icons){
-  const options=Object.entries(categories);
+  const buttons=Object.entries(categories).map(([key,option])=>({
+    type:2,style:2,custom_id:topicButton+key,label:option.label,emoji:ticketEmoji(icons,key,option.icon),
+  }));
   return {
+    flags:componentsV2,
     allowed_mentions:noMentions,
-    embeds:[{color:ticketColor,image:{url:supportBanner}},{title:'Поддержка Jevox Network',color:ticketColor,
-      description:'Выберите тему обращения и заполните форму. Бот откроет приватный канал, где команда ответит вам.\n\nДля технической проблемы укажите, когда она появилась и как её повторить. К жалобе приложите скриншоты или видео.'}],
-    components:[{type:1,components:options.map(([key,option])=>({
-      type:2,style:2,custom_id:topicButton+key,label:option.label,emoji:ticketEmoji(icons,key,option.icon),
-    }))}],
+    components:[frame(
+      bannerGallery(supportBanner,'Центр поддержки Jevox Network'),
+      textDisplay('### Поддержка Jevox Network\nВыберите тему обращения и заполните форму. Бот откроет приватный канал, где команда ответит вам.\n\nДля технической проблемы укажите, когда она появилась и как её повторить. К жалобе приложите скриншоты или видео.'),
+      {type:1,components:buttons},
+    )],
   };
 }
 
@@ -85,7 +93,7 @@ export async function publishTicketPanel(env){
     const payload=panelPayload(await ticketEmojis(db));
     let message;
     if(row.message_id){
-      const edited=await discordRequest(token,base+'/messages/'+row.message_id,'PATCH',payload);
+      const edited=await discordRequest(token,base+'/messages/'+row.message_id,'PATCH',clearLegacyLayout(payload));
       if(edited.ok)message=await edited.json();
       else if(edited.status!==404)throw Error('Panel edit HTTP '+edited.status);
     }
@@ -106,16 +114,21 @@ export async function publishTicketPanel(env){
         }
       }
       const response=message
-        ?await discordRequest(token,base+'/messages/'+message.id,'PATCH',payload)
+        ?await discordRequest(token,base+'/messages/'+message.id,'PATCH',clearLegacyLayout(payload))
         :await discordRequest(token,base+'/messages','POST',{...payload,nonce:'jevox-tickets-panel-v1',enforce_nonce:true});
       if(!response.ok)throw Error('Panel HTTP '+response.status);
       message=await response.json();
     }
     if(!discordIdValid(message.id))throw Error('Invalid ticket panel message');
-    const buttons=message.components?.[0]?.components;
+    const buttons=messageControls(message);
+    if(!(message.flags&componentsV2))throw Error('Discord did not return the framed ticket panel');
     if(!Object.keys(categories).every(key=>buttons?.some(button=>button.type===2&&button.custom_id===topicButton+key)))
       throw Error('Discord did not return the ticket buttons');
-    await db.prepare('UPDATE discord_ticket_panel SET message_id=?,layout_version=?,last_error=NULL,lease_until=0 WHERE id=1 AND attempts=?').bind(message.id,panelVersion,row.attempts).run();
+    await db.batch([
+      db.prepare('UPDATE discord_ticket_panel SET message_id=?,layout_version=?,last_error=NULL,lease_until=0 WHERE id=1 AND attempts=?')
+        .bind(message.id,panelVersion,row.attempts),
+      db.prepare('UPDATE discord_tickets SET revision=revision+1 WHERE closed_at IS NULL AND changes()>0'),
+    ]);
     return true;
   }catch(error){
     await db.prepare('UPDATE discord_ticket_panel SET last_error=?,lease_until=unixepoch()+60 WHERE id=1 AND attempts=?')
@@ -158,26 +171,32 @@ function ticketMessage(ticket,icons,initial=false){
   const category=categories[ticket.kind];
   const answers=JSON.parse(ticket.answers);
   const closed=!!ticket.closed_at;
-  const color=ticketColor;
   const state=closed?`Закрыл <@${ticket.closed_by}>`:ticket.assignee_id?`Взял <@${ticket.assignee_id}>`:'Ожидает сотрудника';
   const safe=value=>value.replace(/@/g,'@\u200b');
-  const fields=[
-    {name:'Автор',value:`<@${ticket.author_id}>`,inline:true},
-    {name:'Никнейм',value:safe(ticket.nickname),inline:true},
-    {name:'Статус',value:state,inline:true},
-    ...category.fields.filter(field=>field.id!=='nickname').map(field=>({name:field.label,value:safe(answers[field.id])})),
+  const description=closed
+    ?(ticket.delete_after?`Канал удалится <t:${ticket.delete_after}:R>.`:'Переписка доступна для чтения.')
+    :'Если нужно, добавьте детали или скриншоты прямо в этом канале.';
+  const buttons=[
+    {type:2,style:3,label:ticket.assignee_id?'Взят':'Взять',emoji:ticketEmoji(icons,'claim','✅'),custom_id:'jt:claim:'+ticket.id,disabled:closed||!!ticket.assignee_id},
+    ...(!closed&&ticket.assignee_id?[{type:2,style:2,label:'Отменить взятие',custom_id:'jt:unclaim:'+ticket.id}]:[]),
+    {type:2,style:4,label:closed?'Закрыт':'Закрыть тикет',emoji:ticketEmoji(icons,'close','🔒'),custom_id:'jt:close:'+ticket.id,disabled:closed},
   ];
+  const details=category.fields.filter(field=>field.id!=='nickname').map(field=>textDisplay(`**${field.label}**\n${safe(answers[field.id])}`));
+  const recipients=textDisplay(`<@${ticket.author_id}> ${category.pings.map(id=>`<@&${id}>`).join(' ')}`);
   return {
-    ...(initial?{content:`<@${ticket.author_id}> ${category.pings.map(id=>`<@&${id}>`).join(' ')}`,nonce:'jt-'+ticket.id,enforce_nonce:true}:{}),
+    flags:componentsV2,
+    ...(initial?{nonce:'jt-'+ticket.id,enforce_nonce:true}:{}),
     allowed_mentions:initial?{parse:[],users:[ticket.author_id],roles:category.pings}:noMentions,
-    embeds:[{color,image:{url:supportBanner}},{title:category.label,color,
-      description:closed?(ticket.delete_after?`Канал удалится <t:${ticket.delete_after}:R>.`:'Переписка доступна для чтения.'):'Если нужно, добавьте детали или скриншоты прямо в этом канале.',fields,
-      footer:{text:'Jevox Network · Поддержка'},timestamp:new Date(ticket.created_at*1000).toISOString()}],
-    components:[{type:1,components:[
-      {type:2,style:3,label:ticket.assignee_id?'Взят':'Взять',emoji:ticketEmoji(icons,'claim','✅'),custom_id:'jt:claim:'+ticket.id,disabled:closed||!!ticket.assignee_id},
-      ...(!closed&&ticket.assignee_id?[{type:2,style:2,label:'Отменить взятие',custom_id:'jt:unclaim:'+ticket.id}]:[]),
-      {type:2,style:4,label:closed?'Закрыт':'Закрыть тикет',emoji:ticketEmoji(icons,'close','🔒'),custom_id:'jt:close:'+ticket.id,disabled:closed},
-    ]}],
+    components:[
+      recipients,
+      frame(
+        bannerGallery(supportBanner,'Центр поддержки Jevox Network'),
+        textDisplay(`### ${category.label}\n${description}\n\n**Автор:** <@${ticket.author_id}>\n**Никнейм:** ${safe(ticket.nickname)}\n**Статус:** ${state}`),
+        ...details,
+        textDisplay(`-# Jevox Network · Поддержка · <t:${ticket.created_at}:f>`),
+        {type:1,components:buttons},
+      ),
+    ],
   };
 }
 
@@ -288,7 +307,7 @@ async function syncTicket(env,id=null){
       if(!discordIdValid(message.id))throw Error('Invalid ticket message');
       await db.prepare('UPDATE discord_tickets SET message_id=? WHERE id=? AND attempts=?').bind(message.id,ticket.id,ticket.attempts).run();
     }else{
-      await discordData(token,channel+'/messages/'+ticket.message_id,'PATCH',ticketMessage(ticket,icons));
+      await discordData(token,channel+'/messages/'+ticket.message_id,'PATCH',clearLegacyLayout(ticketMessage(ticket,icons)));
     }
     await announceTransitions(env,ticket,icons,channel);
     await db.prepare('UPDATE discord_tickets SET synced_revision=?,leased_until=0 WHERE id=? AND attempts=?')
