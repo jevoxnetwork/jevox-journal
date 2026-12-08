@@ -155,6 +155,10 @@ export default {
     return env.PRESENCE.getByName('discord').fetch('https://presence.internal/health');
   },
   async scheduled(_controller,env,ctx){
-    ctx.waitUntil(env.PRESENCE.getByName('discord').fetch('https://presence.internal/health'));
+    ctx.waitUntil(Promise.allSettled([
+      env.PRESENCE.getByName('discord').fetch('https://presence.internal/health'),
+      prepareTickets(env),
+      refreshDiscordRoster(env,rosterBanner),
+    ]));
   },
 };
