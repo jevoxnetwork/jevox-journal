@@ -5,6 +5,7 @@ import {drainDiscordJobs,syncDiscordJoin} from './discord.mjs';
 import {refreshDiscordRoster} from './discord-roster.mjs';
 import rosterBanner from '../dist/assets/skins/discord-roster-banner.png';
 import {publishTicketPanel,setupTicketCommands,drainTickets} from './discord-tickets.mjs';
+import {prepareTicketTranscripts} from './discord-ticket-transcripts.mjs';
 
 import ticketPanelArt from '../dist/assets/skins/discord-ticket-support-v3.jpg';
 import ticketSupportArt from '../dist/assets/skins/discord-ticket-support.jpg';
@@ -16,7 +17,7 @@ const ticketImages=new Map([
 ]);
 
 async function prepareTickets(env){
-  await setupTicketCommands(env);
+  await Promise.all([setupTicketCommands(env),prepareTicketTranscripts(env)]);
   if(await publishTicketPanel(env))await drainTickets(env);
 }
 

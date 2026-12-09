@@ -2,6 +2,7 @@ import {json} from './security.mjs';
 import {ticketArt} from './discord-ticket-art.mjs';
 import {discordGuild,discordRoles,discordIdValid,discordRequest} from './discord-api.mjs';
 import {bannerGallery, clearLegacyLayout, componentsV2, frame, textDisplay} from './discord-components.mjs';
+import {publishTicketTranscript} from './discord-ticket-transcripts.mjs';
 
 export const ticketPanelChannel='1573750022762401943';
 export const ticketCategory='1574293079656103976';
@@ -310,6 +311,7 @@ async function syncTicket(env,id=null){
       await discordData(token,channel+'/messages/'+ticket.message_id,'PATCH',clearLegacyLayout(ticketMessage(ticket,icons)));
     }
     await announceTransitions(env,ticket,icons,channel);
+    if(ticket.closed_at&&!ticket.transcript_message_id)await publishTicketTranscript(env,ticket);
     await db.prepare('UPDATE discord_tickets SET synced_revision=?,leased_until=0 WHERE id=? AND attempts=?')
       .bind(ticket.revision,ticket.id,ticket.attempts).run();
     return {channel:ticket.channel_id};
@@ -326,7 +328,7 @@ async function deleteDueTicket(env,id=null){
     WHERE id=(SELECT id FROM discord_tickets WHERE closed_at IS NOT NULL AND delete_after<=unixepoch()
       AND deleted_at IS NULL AND channel_id IS NOT NULL AND leased_until<=unixepoch()
       AND (? IS NULL OR id=?) ORDER BY delete_after LIMIT 1)
-    RETURNING id,channel_id,attempts`).bind(id,id).first();
+    RETURNING *`).bind(id,id).first();
   if(!ticket)return null;
   try{
     const path='/channels/'+ticket.channel_id;
@@ -335,6 +337,11 @@ async function deleteDueTicket(env,id=null){
       const channel=await response.json();
       if(channel.guild_id!==discordGuild||channel.type!==0||channel.topic!==topicMarker(ticket.id))
         throw Error('Ticket channel identity mismatch');
+      if(!ticket.close_announced){
+        const {results}=await db.prepare('SELECT user_id FROM discord_ticket_guests WHERE ticket_id=?').bind(ticket.id).all();
+        await discordData(token,path,'PATCH',{permission_overwrites:permissions(ticket,results.map(guest=>guest.user_id),true)});
+      }
+      await publishTicketTranscript(env,ticket,true);
       const removal=await discordRequest(token,path,'DELETE');
       if(!removal.ok&&removal.status!==404)throw Error('Ticket deletion HTTP '+removal.status);
     }else if(response.status!==404)throw Error('Ticket lookup HTTP '+response.status);

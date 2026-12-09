@@ -1087,6 +1087,10 @@ test('Discord tickets publish one panel, create private channels, allow one staf
  const DB=d1();
  const {discordInteraction,discordGuild,discordRoles}=await import('../worker/discord.mjs');
  const {ticketPanelChannel,ticketCategory,publishTicketPanel,setupTicketCommands,drainTickets}=await import('../worker/discord-tickets.mjs');
+ const {prepareTicketTranscripts,transcriptChannel}=await import('../worker/discord-ticket-transcripts.mjs');
+ const log='/channels/'+transcriptChannel+'/messages';
+ const archived=new Map();
+ let appFlags=1<<15,archiveFailure=false,followUpChannel;
  const keys=await crypto.subtle.generateKey('Ed25519',true,['sign','verify']);
  const publicKey=Buffer.from(await crypto.subtle.exportKey('raw',keys.publicKey)).toString('hex');
  const env={DB,DISCORD_BOT_TOKEN:'fake',DISCORD_PUBLIC_KEY:publicKey};
@@ -1098,9 +1102,29 @@ test('Discord tickets publish one panel, create private channels, allow one staf
  let next=1573750022762402000n;
  const nextId=()=>String(next++);
  t.mock.method(globalThis,'fetch',async(url,request)=>{
-   const path=new URL(url).pathname.replace('/api/v10',''),body=request.body?JSON.parse(request.body):null;
+   const urlObject=new URL(url),path=urlObject.pathname.replace('/api/v10','');
+   const form=request.body instanceof FormData?request.body:null;
+   const body=form?JSON.parse(form.get('payload_json')):request.body?JSON.parse(request.body):null;
    calls.push({path,method:request.method,body});
-   if(path==='/applications/@me')return Response.json({id:bot});
+   if(path==='/applications/@me'){
+     if(request.method==='PATCH')appFlags=body.flags;
+     return Response.json({id:bot,flags:appFlags});
+   }
+   if(path==='/channels/'+transcriptChannel)return Response.json({guild_id:discordGuild,type:0});
+   if((path===log||path.startsWith(log+'/'))&&form){
+     if(archiveFailure)return new Response(null,{status:503});
+     const file=form.get('files[0]'),id=request.method==='POST'?nextId():path.split('/').at(-1);
+     archived.set(id,await file.text());
+     return Response.json({id,attachments:[{filename:file.name}]});
+   }
+   if(/^\/channels\/\d+\/messages$/.test(path)&&request.method==='GET'){
+     const fixture={author:{id:author,username:'Player'},timestamp:'2026-12-09T14:00:00.000Z'};
+     const message=(offset,content)=>({...fixture,id:String(1580172301385737000n+BigInt(offset)),content});
+     const channel=path.split('/')[2],before=urlObject.searchParams.get('before');
+     if(before)return Response.json([message(0,'Первое сообщение')]);
+     return Response.json(Array.from({length:100},(_,i)=>message(100-i,
+       i===0&&channel===followUpChannel?'Уточнение после закрытия':'Сообщение '+(100-i))));
+   }
    if(path===commandPath){
      return Response.json(request.method==='GET'
        ?[{id:oldPriority,name:'priority',type:1},{id:oldSync,name:'sync',type:1}]
@@ -1132,6 +1156,9 @@ test('Discord tickets publish one panel, create private channels, allow one staf
  const settle=()=>Promise.all(pending.splice(0));
  const controls=(action,ticket,user,role)=>send({type:3,data:{custom_id:'jt:'+action+':'+ticket.id}},ticket.channel_id,user,role?[role]:[],ticket.message_id);
  try{
+   await prepareTicketTranscripts(env);
+   assert.equal(DB.raw.prepare('SELECT transcript_status FROM discord_ticket_setup WHERE id=1').get().transcript_status,'ready');
+   assert.equal(appFlags,(1<<15)|(1<<19));
    await setupTicketCommands(env);
    assert.deepEqual(calls.filter(x=>x.path===commandPath&&x.method==='POST').map(x=>x.body.name),['close','force-close','add']);
    assert.ok(calls.some(x=>x.method==='DELETE'&&x.path===commandPath+'/'+oldPriority));
@@ -1257,6 +1284,11 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    assert.equal(calls.filter(x=>x.path===channelPath+'/messages'&&x.body?.nonce==='jx-'+complaint.id).length,1);
    const closed=DB.raw.prepare('SELECT closed_at,delete_after FROM discord_tickets WHERE id=?').get(complaint.id);
    assert.equal(closed.delete_after-closed.closed_at,3600);
+   const archiveId=DB.raw.prepare('SELECT transcript_message_id FROM discord_tickets WHERE id=?').get(complaint.id).transcript_message_id;
+   const initialTranscript=archived.get(archiveId);
+   assert.match(initialTranscript,/Сообщений: 101/);
+   assert.ok(initialTranscript.indexOf('Первое сообщение')<initialTranscript.indexOf('Сообщение 100'));
+   followUpChannel=complaint.channel_id;
    await drainTickets(env);
    assert.ok(!calls.some(x=>x.path===channelPath&&x.method==='DELETE'));
    await command('force-close',complaint,staff,discordRoles['Менеджер']);
@@ -1264,11 +1296,21 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    assert.ok(calls.some(x=>x.path===channelPath&&x.method==='DELETE'));
    assert.ok(DB.raw.prepare('SELECT deleted_at FROM discord_tickets WHERE id=?').get(complaint.id).deleted_at);
    assert.match(calls.at(-1).body.content,/канал удалён/);
+   assert.match(archived.get(archiveId),/Уточнение после закрытия/);
+   assert.ok(calls.findIndex(x=>x.path===log+'/'+archiveId&&x.method==='PATCH')<
+     calls.findIndex(x=>x.path===channelPath&&x.method==='DELETE'));
+   archiveFailure=true;
    await command('force-close',other,staff,discordRoles['Менеджер']);
    await settle();
+   assert.ok(!calls.some(x=>x.path==='/channels/'+other.channel_id&&x.method==='DELETE'));
+   archiveFailure=false;
+   DB.raw.prepare('UPDATE discord_tickets SET leased_until=0 WHERE id=?').run(other.id);
+   await drainTickets(env);
    const immediate=DB.raw.prepare('SELECT closed_at,delete_after,deleted_at FROM discord_tickets WHERE id=?').get(other.id);
    assert.equal(immediate.delete_after,immediate.closed_at);
    assert.ok(immediate.deleted_at);
+   const forcedArchive=DB.raw.prepare('SELECT transcript_message_id FROM discord_tickets WHERE id=?').get(other.id).transcript_message_id;
+   assert.match(archived.get(forcedArchive),/перед удалением канала/i);
    assert.equal(DB.raw.prepare('SELECT deleted_at FROM discord_tickets WHERE id=?').get(support.id).deleted_at,null);
    DB.raw.prepare('UPDATE discord_tickets SET delete_after=unixepoch()-1 WHERE id=?').run(support.id);
    await drainTickets(env);
