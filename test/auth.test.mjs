@@ -1157,7 +1157,7 @@ test('Discord tickets publish one panel, create private channels, allow one staf
  const controls=(action,ticket,user,role)=>send({type:3,data:{custom_id:'jt:'+action+':'+ticket.id}},ticket.channel_id,user,role?[role]:[],ticket.message_id);
  try{
    await prepareTicketTranscripts(env);
-   assert.equal(DB.raw.prepare('SELECT transcript_status FROM discord_ticket_setup WHERE id=1').get().transcript_status,'ready');
+   assert.equal(DB.raw.prepare('SELECT transcript_status FROM discord_ticket_setup WHERE id=1').get().transcript_status,'ready-v2');
    assert.equal(appFlags,(1<<15)|(1<<19));
    await setupTicketCommands(env);
    assert.deepEqual(calls.filter(x=>x.path===commandPath&&x.method==='POST').map(x=>x.body.name),['close','force-close','add']);
@@ -1297,6 +1297,7 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    assert.ok(DB.raw.prepare('SELECT deleted_at FROM discord_tickets WHERE id=?').get(complaint.id).deleted_at);
    assert.match(calls.at(-1).body.content,/канал удалён/);
    assert.match(archived.get(archiveId),/Уточнение после закрытия/);
+   assert.doesNotMatch(calls.find(x=>x.path===log+'/'+archiveId&&x.method==='PATCH').body.content,/Перед удалением канала/i);
    assert.ok(calls.findIndex(x=>x.path===log+'/'+archiveId&&x.method==='PATCH')<
      calls.findIndex(x=>x.path===channelPath&&x.method==='DELETE'));
    archiveFailure=true;
@@ -1311,6 +1312,13 @@ test('Discord tickets publish one panel, create private channels, allow one staf
    assert.ok(immediate.deleted_at);
    const forcedArchive=DB.raw.prepare('SELECT transcript_message_id FROM discord_tickets WHERE id=?').get(other.id).transcript_message_id;
    assert.match(archived.get(forcedArchive),/перед удалением канала/i);
+   const archiveBefore=archived.get(forcedArchive);
+   DB.raw.exec("UPDATE discord_ticket_setup SET transcript_status='ready',transcript_check_after=0");
+   await prepareTicketTranscripts(env);
+   const labelEdit=calls.filter(x=>x.path===log+'/'+forcedArchive&&x.method==='PATCH').at(-1);
+   assert.equal(labelEdit.body.attachments,undefined);
+   assert.doesNotMatch(labelEdit.body.content,/Перед удалением канала/i);
+   assert.equal(archived.get(forcedArchive),archiveBefore);
    assert.equal(DB.raw.prepare('SELECT deleted_at FROM discord_tickets WHERE id=?').get(support.id).deleted_at,null);
    DB.raw.prepare('UPDATE discord_tickets SET delete_after=unixepoch()-1 WHERE id=?').run(support.id);
    await drainTickets(env);

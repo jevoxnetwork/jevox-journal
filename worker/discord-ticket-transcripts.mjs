@@ -2,6 +2,7 @@ import {discordGuild, discordIdValid, discordRequest} from './discord-api.mjs';
 
 export const transcriptChannel = '1580172301385736212';
 const log = '/channels/' + transcriptChannel;
+const readyStatus = 'ready-v2';
 const contentIntents = (1 << 18) | (1 << 19);
 const editableIntents = (1 << 13) | (1 << 15) | (1 << 19);
 
@@ -26,11 +27,20 @@ export async function prepareTicketTranscripts(env) {
   if (!env.DISCORD_BOT_TOKEN) return;
   const db = env.DB;
   const check = await db.prepare(`UPDATE discord_ticket_setup SET transcript_check_after=unixepoch()+300
-    WHERE id=1 AND transcript_status IS NOT 'ready' AND transcript_check_after<=unixepoch() RETURNING id`).first();
+    WHERE id=1 AND transcript_status IS NOT ? AND transcript_check_after<=unixepoch() RETURNING id`).bind(readyStatus).first();
   if (!check) return;
-  let status = 'ready';
+  let status = readyStatus;
   try {
     await ensureTranscriptAccess(env.DISCORD_BOT_TOKEN);
+    const {results}=await db.prepare(`SELECT nickname,author_id,closed_by,closed_at,transcript_message_id
+      FROM discord_tickets WHERE transcript_message_id IS NOT NULL AND deleted_at IS NOT NULL`).all();
+    for(const ticket of results){
+      const response=await discordRequest(env.DISCORD_BOT_TOKEN,log+'/messages/'+ticket.transcript_message_id,'PATCH',{
+        content:transcriptLogContent(ticket,true),
+        allowed_mentions:{parse:[]},
+      });
+      if(!response.ok&&response.status!==404)throw Error('Transcript label update HTTP '+response.status);
+    }
   } catch (error) {
     status = error.message;
   }
@@ -78,6 +88,12 @@ async function history(token, ticket) {
   return entries.reverse();
 }
 
+function transcriptLogContent(ticket, final) {
+  return '**Тикет закрыт** · ' + ticket.nickname + '\n'
+    + 'Автор <@' + ticket.author_id + '> · Закрыл <@' + ticket.closed_by + '>\n'
+    + '<t:' + ticket.closed_at + ':f>' + (final ? '' : ' · На момент закрытия');
+}
+
 function transcriptForm(ticket, entries, final, replacing) {
   const filename = 'ticket-' + ticket.id + '.txt';
   const stage = final ? 'Перед удалением канала' : 'На момент закрытия';
@@ -94,9 +110,7 @@ function transcriptForm(ticket, entries, final, replacing) {
   ].join('\n');
   const form = new FormData();
   const payload = {
-    content: '**Тикет закрыт** · ' + ticket.nickname + '\n'
-      + 'Автор <@' + ticket.author_id + '> · Закрыл <@' + ticket.closed_by + '>\n'
-      + '<t:' + ticket.closed_at + ':f> · ' + stage,
+    content: transcriptLogContent(ticket, final),
     allowed_mentions: {parse:[]},
     attachments: [{id:0, filename}],
     ...(!replacing ? {nonce:'ta-' + ticket.id,enforce_nonce:true} : {}),
